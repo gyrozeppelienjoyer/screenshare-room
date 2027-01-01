@@ -237,6 +237,7 @@ async function share() {
     await sharer.publish(stream, { streamID: myStreamID, label: myName(), videoBitrate: p.kbps, audioBitrate: 128 });
     if (!stream.getAudioTracks().length) toast('Sharing without sound: tick “Share audio” in the picker next time');
     else toast('You are live');
+    startAuto();
   } catch (e) {
     toast('Could not start sharing, try again');
     await stopShare();
@@ -248,6 +249,7 @@ async function stopShare() {
   const s = sharer; sharer = null;
   const stream = myStream; myStream = null;
   stream?.getTracks().forEach(tr => tr.stop());
+  stopAuto();
   removeTile(myStreamID);
   setShareButtons();
   if (s) { try { s.stopPublishing(); } catch (e) {} try { await s.disconnect(); } catch (e) {} }
@@ -259,6 +261,95 @@ function setShareButtons() {
     b.classList.toggle('stop', !!myStream);
     b.disabled = busy;
   }
+  $('watching').hidden = !myStream;
+}
+
+// ---- automatic upload: split what your connection can send across everyone watching ----
+// Each friend gets their own stream from you, and the browser already adapts each one to that
+// friend's download. This loop adds the part the browser can't see: your total upload is shared,
+// so when several streams struggle at once it lowers everyone's cap, and it raises it again when
+// things are calm. The quality switch only sets the ceiling.
+const auto = { cap: 0, upload: 0, calm: 0, n: -1, last: new Map(), timer: null, running: false };
+window.ssrAuto = auto; // handy to look at in the browser console
+
+function publisherPCs() {
+  const out = [];
+  for (const [uuid, c] of sharer?.connections || []) {
+    const pc = c?.publisher?.pc;
+    if (pc && pc.connectionState === 'connected') out.push([uuid, pc]);
+  }
+  return out;
+}
+
+function setCap(pc, kbps) {
+  const want = Math.round(kbps) * 1000;
+  for (const s of pc.getSenders()) {
+    if (s.track?.kind !== 'video') continue;
+    const params = s.getParameters();
+    if (!params.encodings?.length) params.encodings = [{}];
+    if (Math.abs((params.encodings[0].maxBitrate || 0) - want) < 50000) continue;
+    params.encodings[0].maxBitrate = want;
+    s.setParameters(params).catch(() => {});
+  }
+}
+
+async function tick() {
+  if (!sharer || !myStream || auto.running) return;
+  auto.running = true;
+  try {
+    const top = preset().kbps;
+    const pcs = publisherPCs();
+    const n = pcs.length;
+    if (!auto.cap) auto.cap = top;
+    if (n !== auto.n) {
+      // someone joined or left: split the upload we know about again, right away
+      if (n && auto.upload) auto.cap = auto.upload * 0.9 / n;
+      auto.n = n; auto.calm = 0;
+    }
+    let total = 0, limited = 0;
+    const now = performance.now();
+    for (const [uuid, pc] of pcs) {
+      let bytes = 0, reason = '', lost = 0;
+      (await pc.getStats()).forEach(s => {
+        if (s.type === 'outbound-rtp' && s.kind === 'video') { bytes += s.bytesSent || 0; reason = s.qualityLimitationReason || reason; }
+        if (s.type === 'remote-inbound-rtp' && s.kind === 'video' && typeof s.fractionLost === 'number') lost = Math.max(lost, s.fractionLost);
+      });
+      const prev = auto.last.get(uuid);
+      auto.last.set(uuid, { bytes, t: now });
+      if (prev && now > prev.t) total += (bytes - prev.bytes) * 8 / (now - prev.t); // kbit/s
+      if (reason === 'bandwidth' || lost > 0.05) limited++;
+    }
+    // most streams struggling together means your upload is full, not one friend's download
+    const congested = n > 0 && total > 0 && limited >= (n <= 2 ? n : Math.ceil(n / 2));
+    if (congested) {
+      auto.upload = total;
+      auto.cap = Math.min(auto.cap, total * 0.85 / n);
+      auto.calm = 0;
+    } else if (n && ++auto.calm >= 2 && auto.cap < top) {
+      auto.cap *= 1.2;
+      auto.calm = 0;
+      if (auto.cap * n > auto.upload) auto.upload = auto.cap * n; // there was more room than we thought
+    }
+    auto.cap = Math.max(500, Math.min(top, auto.cap));
+    auto.total = Math.round(total);
+    for (const [, pc] of pcs) setCap(pc, auto.cap);
+    $('watching').textContent = n ? `${n} watching` : 'Nobody watching yet';
+    $('watching').title = n ? `Sending up to ${(auto.cap / 1000).toFixed(1)} Mbit/s to each` : '';
+  } catch (e) {
+    // stats can fail while a connection is closing; the next tick tries again
+  } finally {
+    auto.running = false;
+  }
+}
+
+function startAuto() {
+  stopAuto();
+  Object.assign(auto, { cap: preset().kbps, upload: 0, calm: 0, n: -1 });
+  $('watching').textContent = 'Nobody watching yet';
+  auto.timer = setInterval(tick, 2000);
+}
+function stopAuto() {
+  clearInterval(auto.timer); auto.timer = null; auto.last.clear();
 }
 
 $('share').addEventListener('click', share);
@@ -271,7 +362,8 @@ $('quality').addEventListener('change', () => {
   const vt = myStream.getVideoTracks()[0];
   vt?.applyConstraints({ width: { ideal: p.w }, height: { ideal: p.h }, frameRate: { ideal: p.fps } }).catch(() => {});
   if (vt) vt.contentHint = p.hint;
-  sharer.updatePublisherMedia?.({ videoBitrate: p.kbps }).catch?.(() => {});
+  sharer.updatePublisherMedia?.({ videoBitrate: p.kbps })?.catch?.(() => {});
+  auto.cap = Math.min(auto.cap || p.kbps, p.kbps); auto.calm = 0; // new ceiling; the auto loop climbs to it when there's room
 });
 
 // ---- room and name ----
