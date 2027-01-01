@@ -24,7 +24,9 @@ try { me = sessionStorage.getItem('ssr-me'); } catch (e) {}
 if (!me) { me = Math.random().toString(36).slice(2, 10); try { sessionStorage.setItem('ssr-me', me); } catch (e) {} }
 const myStreamID = 'ss' + clean(me, 12);
 
-let room = clean(decodeURIComponent(location.hash.slice(1))) || store.get('room') || randomRoom();
+let fromHash = '';
+try { fromHash = decodeURIComponent(location.hash.slice(1)); } catch (e) { fromHash = location.hash.slice(1); }
+let room = clean(fromHash) || store.get('room') || randomRoom();
 if (location.hash.slice(1) !== room) history.replaceState(null, '', '#' + room);
 store.set('room', room);
 $('room').value = room;
@@ -133,16 +135,24 @@ document.addEventListener('keydown', unlockSound, { once: true });
 
 // ---- watching: one SDK connection that joins the room and views every stream ----
 let viewer = null, viewerReady = false;
-const viewing = new Set();
+const asked = new Set();   // streamIDs we asked to view once; the SDK keeps retrying each by itself
+const labels = new Map();  // streamID -> name, which can arrive before the tile exists
 
-async function watch(streamID) {
-  if (!streamID || streamID === myStreamID || viewing.has(streamID)) return;
-  viewing.add(streamID);
-  try {
-    await viewer.view(streamID, { audio: true, video: true });
-  } catch (e) {
-    viewing.delete(streamID);
-  }
+function watch(streamID) {
+  if (!streamID || streamID === myStreamID || asked.has(streamID)) return;
+  asked.add(streamID);
+  viewer.view(streamID, { audio: true, video: true }).catch(() => asked.delete(streamID));
+}
+function forget(streamID) {
+  // the sharer left for good: stop the SDK's retries, so a fresh share triggers a fresh view
+  if (asked.delete(streamID)) { try { viewer.stopViewing(streamID); } catch (e) {} }
+  removeTile(streamID);
+}
+function setLabel(streamID, label) {
+  if (!label) return;
+  labels.set(streamID, String(label).slice(0, 30));
+  const t = tiles.get(streamID);
+  if (t) t.el.querySelector('.tag span').textContent = labels.get(streamID);
 }
 
 async function startViewer() {
@@ -150,44 +160,52 @@ async function startViewer() {
 
   viewer.addEventListener('listing', e => {
     const d = e.detail || {};
-    if (Array.isArray(d.list) && !d.streamID) d.list.forEach(i => watch(typeof i === 'string' ? i : i.streamID));
-    else if (d.streamID) watch(d.streamID);
+    const items = d.streamID ? [{ streamID: d.streamID, label: d.label }] : (Array.isArray(d.list) ? d.list : []);
+    for (const i of items) {
+      const sid = typeof i === 'string' ? i : i.streamID;
+      if (i.label) setLabel(sid, i.label);
+      watch(sid);
+    }
   });
   viewer.addEventListener('videoaddedtoroom', e => watch(e.detail?.streamID));
   viewer.addEventListener('streamAdded', e => watch(e.detail?.streamID));
 
   viewer.addEventListener('track', e => {
     const { track, streams, uuid, streamID } = e.detail || {};
-    if (!streamID || streamID === myStreamID) return;
+    if (!streamID || streamID === myStreamID || !track) return;
     const t = makeTile(streamID);
+    if (labels.has(streamID)) t.el.querySelector('.tag span').textContent = labels.get(streamID);
+    // a new connection (re-share, reconnect) gets a fresh stream, never tracks stacked on dead ones
+    if (!t.stream || t.uuid !== uuid || (streams?.[0] && streams[0] !== t.stream)) {
+      t.stream = new MediaStream();
+      t.video.srcObject = t.stream;
+    }
     t.uuid = uuid;
-    if (!t.stream) { t.stream = (streams && streams[0]) || new MediaStream(); t.video.srcObject = t.stream; }
+    for (const old of t.stream.getTracks()) if (old.kind === track.kind && old !== track) t.stream.removeTrack(old);
     if (!t.stream.getTracks().includes(track)) t.stream.addTrack(track);
     track.addEventListener('ended', () => {
-      if (t.stream && t.stream.getTracks().every(x => x.readyState === 'ended')) { viewing.delete(streamID); removeTile(streamID); }
+      if (t.stream && t.stream.getTracks().every(x => x.readyState === 'ended')) forget(streamID);
     });
     play(t);
   });
 
   viewer.addEventListener('peerInfo', e => {
     const { streamID, info } = e.detail || {};
-    const t = tiles.get(streamID);
-    if (t && info?.label) t.el.querySelector('.tag span').textContent = info.label;
+    if (streamID && info?.label) setLabel(streamID, info.label);
   });
 
-  const gone = e => {
+  const byUuid = uuid => [...tiles.entries()].find(([id, t]) => id !== myStreamID && t.uuid === uuid)?.[0];
+  viewer.addEventListener('peerDisconnected', e => {
     const { uuid, streamID } = e.detail || {};
-    for (const [id, t] of tiles) {
-      if (id === myStreamID) continue;
-      if ((uuid && t.uuid === uuid) || (streamID && id === streamID)) { viewing.delete(id); removeTile(id); }
-    }
-    if (streamID) viewing.delete(streamID);
-  };
-  viewer.addEventListener('peerDisconnected', gone);
-  viewer.addEventListener('viewingStopped', gone);
+    const id = streamID || byUuid(uuid);
+    if (id && id !== myStreamID && tiles.get(id)?.uuid === uuid) forget(id);
+  });
+  viewer.addEventListener('viewingStopped', e => { const id = e.detail?.streamID; if (id && id !== myStreamID) removeTile(id); });
+  viewer.addEventListener('connectionFailed', e => { const id = e.detail?.streamID || byUuid(e.detail?.uuid); if (id && id !== myStreamID) forget(id); });
 
   viewer.addEventListener('disconnected', () => { viewerReady = false; layout(); });
   viewer.addEventListener('reconnected', () => { viewerReady = true; layout(); });
+  viewer.addEventListener('reconnectFailed', () => { viewerReady = false; setStatus('Lost the connection, reload the page', '#ff4d5e'); });
 
   try {
     await viewer.connect();
@@ -216,7 +234,7 @@ async function share() {
     // ask for the picker first, straight from the click
     stream = await navigator.mediaDevices.getDisplayMedia({
       video: { width: { ideal: p.w }, height: { ideal: p.h }, frameRate: { ideal: p.fps } },
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, restrictOwnAudio: true },
       systemAudio: 'include', surfaceSwitching: 'include', selfBrowserSurface: 'exclude',
     });
   } catch (e) {
@@ -269,7 +287,7 @@ function setShareButtons() {
 // friend's download. This loop adds the part the browser can't see: your total upload is shared,
 // so when several streams struggle at once it lowers everyone's cap, and it raises it again when
 // things are calm. The quality switch only sets the ceiling.
-const auto = { cap: 0, upload: 0, calm: 0, n: -1, last: new Map(), timer: null, running: false };
+const auto = { cap: 0, calm: 0, n: -1, last: new WeakMap(), timer: null, running: false };
 window.ssrAuto = auto; // handy to look at in the browser console
 
 function publisherPCs() {
@@ -301,34 +319,34 @@ async function tick() {
     const pcs = publisherPCs();
     const n = pcs.length;
     if (!auto.cap) auto.cap = top;
-    if (n !== auto.n) {
-      // someone joined or left: split the upload we know about again, right away
-      if (n && auto.upload) auto.cap = auto.upload * 0.9 / n;
-      auto.n = n; auto.calm = 0;
-    }
-    let total = 0, limited = 0;
+    if (n !== auto.n) { auto.n = n; auto.calm = 0; }
+    let total = 0, tight = 0, capacity = 0;
     const now = performance.now();
-    for (const [uuid, pc] of pcs) {
-      let bytes = 0, reason = '', lost = 0;
+    for (const [, pc] of pcs) {
+      let bytes = 0, reason = '', lost = 0, avail = null;
       (await pc.getStats()).forEach(s => {
         if (s.type === 'outbound-rtp' && s.kind === 'video') { bytes += s.bytesSent || 0; reason = s.qualityLimitationReason || reason; }
+        if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded' && typeof s.availableOutgoingBitrate === 'number') avail = s.availableOutgoingBitrate / 1000;
         if (s.type === 'remote-inbound-rtp' && s.kind === 'video' && typeof s.fractionLost === 'number') lost = Math.max(lost, s.fractionLost);
       });
-      const prev = auto.last.get(uuid);
-      auto.last.set(uuid, { bytes, t: now });
-      if (prev && now > prev.t) total += (bytes - prev.bytes) * 8 / (now - prev.t); // kbit/s
-      if (reason === 'bandwidth' || lost > 0.05) limited++;
+      const prev = auto.last.get(pc); // keyed by connection, so a replaced connection starts fresh
+      auto.last.set(pc, { bytes, t: now });
+      const rate = prev && now > prev.t && bytes >= prev.bytes ? (bytes - prev.bytes) * 8 / (now - prev.t) : 0; // kbit/s
+      total += rate;
+      // a still screen sends little and the browser's estimate stays low; that is not a full upload.
+      // Only a stream that uses most of what the browser allows it, and is still held back, counts.
+      const held = reason === 'bandwidth' && avail !== null && avail < auto.cap * 0.8 && rate > avail * 0.7;
+      if (held || lost > 0.05) tight++;
+      if (avail !== null) capacity += avail;
     }
     // most streams struggling together means your upload is full, not one friend's download
-    const congested = n > 0 && total > 0 && limited >= (n <= 2 ? n : Math.ceil(n / 2));
-    if (congested) {
-      auto.upload = total;
-      auto.cap = Math.min(auto.cap, total * 0.85 / n);
+    const uplinkFull = n > 0 && tight >= (n <= 2 ? n : Math.ceil(n / 2));
+    if (uplinkFull && capacity > 0) {
+      auto.cap = Math.min(auto.cap, capacity * 0.9 / n);
       auto.calm = 0;
-    } else if (n && ++auto.calm >= 2 && auto.cap < top) {
+    } else if (n && ++auto.calm >= 3 && auto.cap < top) {
       auto.cap *= 1.2;
       auto.calm = 0;
-      if (auto.cap * n > auto.upload) auto.upload = auto.cap * n; // there was more room than we thought
     }
     auto.cap = Math.max(500, Math.min(top, auto.cap));
     auto.total = Math.round(total);
@@ -344,12 +362,12 @@ async function tick() {
 
 function startAuto() {
   stopAuto();
-  Object.assign(auto, { cap: preset().kbps, upload: 0, calm: 0, n: -1 });
+  Object.assign(auto, { cap: preset().kbps, calm: 0, n: -1 });
   $('watching').textContent = 'Nobody watching yet';
   auto.timer = setInterval(tick, 2000);
 }
 function stopAuto() {
-  clearInterval(auto.timer); auto.timer = null; auto.last.clear();
+  clearInterval(auto.timer); auto.timer = null; auto.last = new WeakMap();
 }
 
 $('share').addEventListener('click', share);
