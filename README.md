@@ -1,6 +1,6 @@
-# Screen share room
+# Deceive
 
-One page to share your screen, with sound, with friends. Talk on TeamSpeak and watch here.
+One page to share your screen, with sound, with friends. Talk on TeamSpeak and watch here. (It used to be called Screen share room; the address stays the same.)
 
 - Open the page. The room name is in the link (`…/#yourroom`), so sending the link is the invite.
 - Press **Share my screen** and pick a screen, window or tab in the browser's picker. Tick the audio box to send sound.

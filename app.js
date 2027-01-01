@@ -1,4 +1,4 @@
-// Screen share room: one page to share and watch screens, using the VDO.Ninja SDK
+// Deceive (formerly Screen share room): one page to share and watch screens, using the VDO.Ninja SDK
 // (https://github.com/steveseguin/ninjasdk, MPL-2.0) and VDO.Ninja's free signaling servers.
 {
 const PRESETS = [
