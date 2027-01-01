@@ -76,6 +76,11 @@ body.live .grid{display:grid}
 .tile .tools svg{width:20px;height:20px}
 .tile.mine{border-color:var(--blue)}
 .tile .wait{position:absolute;inset:0;display:grid;place-items:center;color:var(--soft);font-size:14px}
+.tile .curtain{position:absolute;inset:0;display:none;place-content:center;gap:6px;text-align:center;background:conic-gradient(#1a1416 25%,#0c0a0b 0 50%,#1a1416 0 75%,#0c0a0b 0) 0 0/48px 48px}
+.tile .curtain b{font:800 18px Outfit,sans-serif}.tile .curtain small{color:var(--soft);font-size:13px}
+.tile.curtained .curtain{display:grid}.tile.curtained video{visibility:hidden}
+.tile:fullscreen{border:0;border-radius:0}
+@media(hover:none){.tile .tools{opacity:1}}
 
 .dock{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);width:max-content;display:flex;gap:10px;align-items:center;background:#141113ee;border:1px solid var(--line);border-radius:20px;backdrop-filter:blur(10px);padding:8px;box-shadow:0 10px 40px #0008;max-width:calc(100vw - 24px);flex-wrap:wrap;justify-content:center}
 .dock[hidden],.soundbar[hidden],.watching[hidden]{display:none}

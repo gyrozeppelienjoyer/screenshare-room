@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; media-src 'self' blob: mediastream:; connect-src 'self' wss://wss.vdo.ninja wss://*.vdo.ninja https://*.vdo.ninja; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <title>Deceive</title>
 <meta name="description" content="Deceive: share your screen with friends in one click. Talk on TeamSpeak, watch here.">
 <meta name="theme-color" content="#0c0a0b">
@@ -61,7 +63,7 @@
 <div id="status" class="status" role="status" aria-live="polite"></div>
 <div id="toast" class="toast" role="status"></div>
 
-<script src="https://cdn.jsdelivr.net/npm/@vdoninja/sdk@1.6.2/vdoninja-sdk.min.js"></script>
+<script src="vendor/vdoninja-sdk.min.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

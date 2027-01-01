@@ -6,7 +6,7 @@ const PRESETS = [
   { id: 'sharp', name: 'Sharp', note: '1080p 30', w: 1920, h: 1080, fps: 30, kbps: 6000, hint: 'detail' },
   { id: 'game', name: 'Gaming', note: '1080p 60', w: 1920, h: 1080, fps: 60, kbps: 9000, hint: 'motion' },
 ];
-const WORDS = ['neon','tiger','comet','pixel','ramen','otter','laser','mango','storm','cobra','lotus','robot','ember','waffle','falcon','nova'];
+const WORDS = ['neon','tiger','comet','pixel','ramen','otter','laser','mango','storm','cobra','lotus','robot','ember','waffle','falcon','nova','koala','cactus','disco','turbo'];
 
 const $ = id => document.getElementById(id);
 const clean = (s, n = 30) => (s || '').replace(/[^A-Za-z0-9]/g, '').slice(0, n);
@@ -14,19 +14,21 @@ const store = {
   get(k) { try { return localStorage.getItem('ssr-' + k); } catch (e) { return null; } },
   set(k, v) { try { localStorage.setItem('ssr-' + k, v); } catch (e) {} },
 };
-const pick = () => WORDS[Math.random() * WORDS.length | 0];
-const randomRoom = () => pick() + pick() + pick() + (Math.random() * 900 + 100 | 0);
+const rnd = n => crypto.getRandomValues(new Uint32Array(1))[0] % n;
+const pick = () => WORDS[rnd(WORDS.length)];
+const randomRoom = () => pick() + pick() + pick() + (rnd(9000) + 1000);
+const okRoom = r => (r = clean(r)).length >= 6 ? r : ''; // the app refuses shorter codes
 
 // ---- identity and room ----
 // one ID per browser tab, kept across reloads, so two tabs never clash
 let me = null;
 try { me = sessionStorage.getItem('ssr-me'); } catch (e) {}
-if (!me) { me = Math.random().toString(36).slice(2, 10); try { sessionStorage.setItem('ssr-me', me); } catch (e) {} }
+if (!me) { me = crypto.getRandomValues(new Uint32Array(2)).reduce((s, n) => s + n.toString(36), '').slice(0, 10); try { sessionStorage.setItem('ssr-me', me); } catch (e) {} }
 const myStreamID = 'ss' + clean(me, 12);
 
 let fromHash = '';
 try { fromHash = decodeURIComponent(location.hash.slice(1)); } catch (e) { fromHash = location.hash.slice(1); }
-let room = clean(fromHash) || store.get('room') || randomRoom();
+let room = okRoom(fromHash) || okRoom(store.get('room')) || randomRoom();
 if (location.hash.slice(1) !== room) history.replaceState(null, '', '#' + room);
 store.set('room', room);
 $('room').value = room;
@@ -36,7 +38,7 @@ const myName = () => ($('name').value.trim() || 'Friend').slice(0, 20);
 // ---- quality picker ----
 $('quality').innerHTML = PRESETS.map(p =>
   `<label><input type="radio" name="q" value="${p.id}"><b>${p.name}</b><small>${p.note}</small></label>`).join('');
-const savedQ = store.get('q') || 'sharp';
+const savedQ = PRESETS.some(p => p.id === store.get('q')) ? store.get('q') : 'sharp';
 ($('quality').querySelector(`input[value="${savedQ}"]`) || $('quality').querySelector('input')).checked = true;
 const preset = () => PRESETS.find(p => p.id === $('quality').querySelector('input:checked')?.value) || PRESETS[1];
 
@@ -58,7 +60,7 @@ const ICON = {
 
 // ---- tiles ----
 const tiles = new Map(); // streamID -> { el, video, stream, uuid }
-let soundUnlocked = false;
+let soundUnlocked = false, failed = false;
 
 function layout() {
   const live = tiles.size > 0;
@@ -68,6 +70,7 @@ function layout() {
   // the quality picker sits under the big button when the room is empty, in the dock otherwise
   (live ? $('dock') : $('empty')).insertBefore($('quality'), live ? null : $('empty').querySelector('.small'));
   const others = [...tiles.keys()].filter(k => k !== myStreamID).length;
+  if (failed) return; // keep the error on screen
   setStatus(viewerReady ? (others ? `${others} sharing` : 'Connected') : 'Connecting…', viewerReady ? '#3ddc84' : '#ffb020');
 }
 
@@ -76,7 +79,7 @@ function makeTile(streamID, label, mine) {
   if (t) return t;
   const el = document.createElement('div');
   el.className = 'tile' + (mine ? ' mine' : '');
-  el.innerHTML = `<video playsinline autoplay></video><div class="wait">Connecting…</div>
+  el.innerHTML = `<video playsinline autoplay></video><div class="wait">Connecting…</div><div class="curtain"><b></b><small>Their screen is hidden for a moment</small></div>
     <div class="tag"><i></i><span></span></div>
     <div class="tools">${mine ? '' : `<button type="button" class="mute" title="Mute" aria-label="Mute">${ICON.sound}</button>`}
     <button type="button" class="full" title="Fullscreen" aria-label="Fullscreen">${ICON.full}</button></div>`;
@@ -84,7 +87,9 @@ function makeTile(streamID, label, mine) {
   video.muted = mine || !soundUnlocked;
   el.querySelector('.tag span').textContent = mine ? 'You' : (label || 'Friend');
   el.querySelector('.full').addEventListener('click', () => {
-    if (document.fullscreenElement) document.exitFullscreen(); else el.requestFullscreen?.().catch(() => {});
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+    else video.webkitEnterFullscreen?.(); // iPhone: only the video itself can go fullscreen
   });
   el.addEventListener('dblclick', () => el.querySelector('.full').click());
   const muteBtn = el.querySelector('.mute');
@@ -119,34 +124,45 @@ async function play(t) {
   if (!soundUnlocked) $('soundbar').hidden = false;
 }
 
-function unlockSound() {
-  if (soundUnlocked) return;
+function unlockSound(e) {
+  if (soundUnlocked || (e?.type === 'keydown' && e.key === 'Escape')) return;
   soundUnlocked = true;
   $('soundbar').hidden = true;
   for (const [id, t] of tiles) {
     if (id === myStreamID) continue;
     t.video.muted = t.userMuted;
-    t.video.play().catch(() => {});
+    t.video.play().catch(() => {
+      // the browser didn't count that as a click: stay muted and keep the button
+      t.video.muted = true; t.video.play().catch(() => {});
+      soundUnlocked = false; $('soundbar').hidden = false;
+    });
   }
 }
-$('sound').addEventListener('click', unlockSound);
-document.addEventListener('pointerdown', unlockSound, { once: true });
-document.addEventListener('keydown', unlockSound, { once: true });
+// pointerdown doesn't count as a click on phones, so listen for the ones that do
+for (const ev of ['click', 'pointerup', 'keydown']) document.addEventListener(ev, unlockSound);
 
 // ---- watching: one SDK connection that joins the room and views every stream ----
 let viewer = null, viewerReady = false;
-const asked = new Set();   // streamIDs we asked to view once; the SDK keeps retrying each by itself
+const asked = new Map();   // streamID -> when we asked to view it
 const labels = new Map();  // streamID -> name, which can arrive before the tile exists
 
-function watch(streamID) {
-  if (!streamID || streamID === myStreamID || asked.has(streamID)) return;
-  asked.add(streamID);
-  viewer.view(streamID, { audio: true, video: true }).catch(() => asked.delete(streamID));
+// Only screens ('ss…'); the desktop app's "I'm here" connections ('p…') carry no picture.
+// An announcement for a screen we asked for a while ago but never got means it came back:
+// the SDK would only retry every 15 minutes, so ask again now.
+function watch(streamID, announced) {
+  if (!streamID || !streamID.startsWith('ss') || streamID === myStreamID) return;
+  if (asked.has(streamID)) {
+    if (!announced || tiles.has(streamID) || Date.now() - asked.get(streamID) < 20000) return;
+    try { viewer.stopViewing(streamID); } catch (e) {}
+  }
+  asked.set(streamID, Date.now());
+  viewer.view(streamID, { audio: true, video: true, label: myName() }).catch(() => asked.delete(streamID));
 }
-function forget(streamID) {
-  // the sharer left for good: stop the SDK's retries, so a fresh share triggers a fresh view
+function forget(streamID, dropped) {
   if (asked.delete(streamID)) { try { viewer.stopViewing(streamID); } catch (e) {} }
   removeTile(streamID);
+  // a connection that broke may just be a hiccup: ask again, in case they're still sharing
+  if (dropped) setTimeout(() => { if (!tiles.has(streamID)) watch(streamID); }, 4000);
 }
 function setLabel(streamID, label) {
   if (!label) return;
@@ -156,7 +172,7 @@ function setLabel(streamID, label) {
 }
 
 async function startViewer() {
-  viewer = new VDONinjaSDK({ room, password: room, salt: 'vdo.ninja' });
+  viewer = new VDONinjaSDK({ room, password: room, salt: 'vdo.ninja', label: myName() });
 
   viewer.addEventListener('listing', e => {
     const d = e.detail || {};
@@ -164,15 +180,15 @@ async function startViewer() {
     for (const i of items) {
       const sid = typeof i === 'string' ? i : i.streamID;
       if (i.label) setLabel(sid, i.label);
-      watch(sid);
+      watch(sid, true);
     }
   });
-  viewer.addEventListener('videoaddedtoroom', e => watch(e.detail?.streamID));
-  viewer.addEventListener('streamAdded', e => watch(e.detail?.streamID));
+  viewer.addEventListener('videoaddedtoroom', e => watch(e.detail?.streamID, true));
+  viewer.addEventListener('streamAdded', e => watch(e.detail?.streamID, true));
 
   viewer.addEventListener('track', e => {
     const { track, streams, uuid, streamID } = e.detail || {};
-    if (!streamID || streamID === myStreamID || !track) return;
+    if (!streamID || !streamID.startsWith('ss') || streamID === myStreamID || !track) return;
     const t = makeTile(streamID);
     if (labels.has(streamID)) t.el.querySelector('.tag span').textContent = labels.get(streamID);
     // a new connection (re-share, reconnect) gets a fresh stream, never tracks stacked on dead ones
@@ -200,14 +216,23 @@ async function startViewer() {
   viewer.addEventListener('peerDisconnected', e => {
     const { uuid, streamID } = e.detail || {};
     const id = streamID || byUuid(uuid);
-    if (id && id !== myStreamID && tiles.get(id)?.uuid === uuid) forget(id);
+    if (id && id !== myStreamID && tiles.get(id)?.uuid === uuid) forget(id, true);
   });
   viewer.addEventListener('viewingStopped', e => { const id = e.detail?.streamID; if (id && id !== myStreamID) removeTile(id); });
-  viewer.addEventListener('connectionFailed', e => { const id = e.detail?.streamID || byUuid(e.detail?.uuid); if (id && id !== myStreamID) forget(id); });
+  viewer.addEventListener('connectionFailed', e => { const id = e.detail?.streamID || byUuid(e.detail?.uuid); if (id && id !== myStreamID) forget(id, true); });
+  // the desktop app tells its viewers when the streamer hides their screen for a moment
+  viewer.addEventListener('dataReceived', e => {
+    const { data: m, streamID, uuid } = e.detail || {};
+    if (!m || m.ssr !== 1 || m.t !== 'curtain') return;
+    const id = streamID || byUuid(uuid), t = id && tiles.get(id);
+    if (!t) return;
+    t.el.classList.toggle('curtained', !!m.on);
+    t.el.querySelector('.curtain b').textContent = `${labels.get(id) || 'They'} closed the curtain`;
+  });
 
   viewer.addEventListener('disconnected', () => { viewerReady = false; layout(); });
   viewer.addEventListener('reconnected', () => { viewerReady = true; layout(); });
-  viewer.addEventListener('reconnectFailed', () => { viewerReady = false; setStatus('Lost the connection, reload the page', '#ff4d5e'); });
+  viewer.addEventListener('reconnectFailed', () => { viewerReady = false; failed = true; setStatus('Lost the connection, reload the page', '#ff4d5e'); });
 
   try {
     await viewer.connect();
@@ -216,6 +241,7 @@ async function startViewer() {
     // pick up anyone already sharing whose listing arrived while we were still joining
     for (const [sid] of viewer.streams || []) watch(sid);
   } catch (e) {
+    failed = true;
     setStatus('Could not connect, reload the page', '#ff4d5e');
     return;
   }
@@ -227,7 +253,7 @@ let sharer = null, myStream = null, busy = false;
 
 async function share() {
   if (busy) return;
-  if (myStream) return stopShare();
+  if (myStream) { busy = true; await stopShare(); busy = false; setShareButtons(); return; }
   if (!navigator.mediaDevices?.getDisplayMedia) { toast('This browser cannot share its screen, try Chrome or Edge'); return; }
   const p = preset();
   busy = true; setShareButtons();
@@ -241,7 +267,10 @@ async function share() {
     });
   } catch (e) {
     busy = false; setShareButtons();
-    return; // picker closed
+    // closing the picker is NotAllowedError too; only say something when the system said no
+    if (/system/i.test(e?.message || '')) toast('Your computer blocked screen sharing: allow this browser under Screen Recording in its privacy settings');
+    else if (e?.name && e.name !== 'NotAllowedError' && e.name !== 'AbortError') toast('Could not share your screen, try again');
+    return;
   }
   const vt = stream.getVideoTracks()[0];
   if (vt) { vt.contentHint = p.hint; vt.addEventListener('ended', () => stopShare()); }
@@ -252,6 +281,7 @@ async function share() {
 
   try {
     sharer = new VDONinjaSDK({ room, password: room, salt: 'vdo.ninja' });
+    sharer.addEventListener('reconnectFailed', () => toast('Lost the connection, new friends cannot see you. Stop and share again.'));
     await sharer.connect();
     await sharer.joinRoom({ room, password: room });
     await sharer.publish(stream, { streamID: myStreamID, label: myName(), videoBitrate: p.kbps, audioBitrate: 128 });
@@ -387,9 +417,13 @@ $('quality').addEventListener('change', () => {
 });
 
 // ---- room and name ----
+let leaving = false;
 function goRoom(r) {
-  r = clean(r);
-  if (!r || r === room) { $('room').value = room; return; }
+  const typed = clean(r);
+  r = okRoom(r);
+  if (!r || r === room) { $('room').value = room; if (typed && typed !== room) toast('Room names need at least 6 letters or numbers'); return; }
+  if (myStream && !confirm('Switch rooms? Your screen share stops.')) { $('room').value = room; return; }
+  leaving = true;
   store.set('room', r);
   location.hash = r; // the hashchange handler reloads into the new room
 }
@@ -405,7 +439,9 @@ $('invite').addEventListener('click', async () => {
   catch (e) { prompt('Copy this link:', url); }
 });
 
-addEventListener('beforeunload', () => { try { sharer?.stopPublishing(); } catch (e) {} });
+// while you're sharing, leaving the page (a reload, the logo, closing the tab) asks first
+addEventListener('beforeunload', e => { if (myStream && !leaving) { e.preventDefault(); e.returnValue = ''; } });
+addEventListener('pagehide', () => { try { sharer?.stopPublishing(); } catch (e) {} });
 
 setShareButtons();
 layout();
