@@ -176,10 +176,12 @@ async function startViewer() {
     const t = makeTile(streamID);
     if (labels.has(streamID)) t.el.querySelector('.tag span').textContent = labels.get(streamID);
     // a new connection (re-share, reconnect) gets a fresh stream, never tracks stacked on dead ones
-    if (!t.stream || t.uuid !== uuid || (streams?.[0] && streams[0] !== t.stream)) {
+    const from = streams?.[0] || null;
+    if (!t.stream || t.uuid !== uuid || (from && t.from && from !== t.from)) {
       t.stream = new MediaStream();
       t.video.srcObject = t.stream;
     }
+    if (from) t.from = from;
     t.uuid = uuid;
     for (const old of t.stream.getTracks()) if (old.kind === track.kind && old !== track) t.stream.removeTrack(old);
     if (!t.stream.getTracks().includes(track)) t.stream.addTrack(track);
